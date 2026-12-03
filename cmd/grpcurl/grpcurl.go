@@ -101,6 +101,10 @@ var (
 		server's certificate. It defaults to the address that is provided in the
 		positional arguments, or 'localhost' in the case of a unix domain
 		socket.`))
+	pathPrefix = flags.String("path-prefix", "", prettify(`
+		Prefix to prepend to every gRPC method path, including reflection
+		requests. For example, '/grpc' changes '/package.Service/Method' to
+		'/grpc/package.Service/Method'.`))
 	userAgent = flags.String("user-agent", "", prettify(`
 		If set, the specified value will be added to the User-Agent header set
 		by the grpc-go library.
@@ -368,6 +372,10 @@ func main() {
 	if *emitDefaults && *format != "json" {
 		warn("The -emit-defaults is only used when using json format.")
 	}
+	rpcPathPrefix, err := normalizePathPrefix(*pathPrefix)
+	if err != nil {
+		fail(err, "Invalid -path-prefix")
+	}
 
 	args := flags.Args()
 
@@ -484,6 +492,12 @@ func main() {
 		}
 		if *maxMsgSz > 0 {
 			opts = append(opts, grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(*maxMsgSz)))
+		}
+		if rpcPathPrefix != "" {
+			opts = append(opts,
+				grpc.WithUnaryInterceptor(pathPrefixUnaryInterceptor(rpcPathPrefix)),
+				grpc.WithStreamInterceptor(pathPrefixStreamInterceptor(rpcPathPrefix)),
+			)
 		}
 		if isUnixSocket != nil && isUnixSocket() && !strings.HasPrefix(target, "unix://") {
 			// prepend unix:// to the address if it's not already there
@@ -981,4 +995,27 @@ func floatSecondsToDuration(seconds float64) time.Duration {
 		return math.MaxInt64
 	}
 	return time.Duration(durationFloat)
+}
+
+func normalizePathPrefix(prefix string) (string, error) {
+	if prefix == "" {
+		return "", nil
+	}
+	prefix = "/" + strings.Trim(prefix, "/")
+	if prefix == "/" {
+		return "", fmt.Errorf("must contain at least one path segment")
+	}
+	return prefix, nil
+}
+
+func pathPrefixUnaryInterceptor(prefix string) grpc.UnaryClientInterceptor {
+	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		return invoker(ctx, prefix+method, req, reply, cc, opts...)
+	}
+}
+
+func pathPrefixStreamInterceptor(prefix string) grpc.StreamClientInterceptor {
+	return func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+		return streamer(ctx, desc, cc, prefix+method, opts...)
+	}
 }
